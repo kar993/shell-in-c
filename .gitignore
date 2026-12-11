@@ -50,3 +50,9 @@ modules.order
 Module.symvers
 Mkfile.old
 dkms.conf
+
+# Test codes
+test.c
+test
+reference-shell.c
+reference-shell
