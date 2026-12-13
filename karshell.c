@@ -52,7 +52,7 @@ Builtin function implementations
  * @return always returns 1, to continue executing.
  */
 int karshell_cd(char **args){
-    printf("%s\n", *args);
+    // printf("%s\n", *args);
     if (args[1] == NULL)
     {
         fprintf(stderr, "karshell: expected argument to \"cd\"\n");
@@ -82,7 +82,7 @@ int karshell_help(char **args){
         printf(" %s\n", builtin_str[i]);
     }
 
-    printf("Use the man command for information on other programs");
+    printf("Use the man command for information on other programs\n");
     return 1;
 }
 
@@ -278,8 +278,19 @@ char **karshell_split_line(char *line){
             }
         }
     }
-    if(*next == '\0'){
+    
+    if(*next == '\0' && *token != '\0'){
         tokens[position++] = token;
+    }
+    if(position >= bufsize){
+        bufsize += KARSHELL_TOKEN_BUFSIZE;
+        tokens_backup = tokens;
+        tokens = realloc(tokens, bufsize * sizeof(char *));
+        if(!tokens){
+            free(tokens_backup);
+            fprintf(stderr, "karshell: allocation error\n");
+            exit(EXIT_FAILURE);
+        }
     }
     tokens[position] = NULL;
     return tokens;
@@ -291,7 +302,7 @@ char **karshell_split_line(char *line){
 void karshell_loop(void){
     char *line;
     char **args;
-    int status;
+    int status = 1;
 
     do{
         printf("> ");
@@ -300,7 +311,9 @@ void karshell_loop(void){
         // for(int i = 0; args[i] != NULL; i++){
         //     printf("args[%d] = [%s]\n", i, args[i]);
         // }
-        status = karshell_execute(args);
+        if(args != NULL){
+            status = karshell_execute(args);
+        }
 
         free(line);
         free(args);
