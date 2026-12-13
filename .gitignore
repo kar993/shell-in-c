@@ -53,6 +53,7 @@ dkms.conf
 
 # Test codes
 test.c
-test
 reference-shell.c
-reference-shell
+
+# Build binaries
+build/
