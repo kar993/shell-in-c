@@ -73,7 +73,7 @@ typedef enum{
  * @brief defining the command structure for the parser to produce
  */
 typedef struct{
-    char *argv;
+    char **argv;
     size_t argc;
 
     char *input_file;
@@ -114,21 +114,21 @@ char *karshell_read_input(void){
 /**
  * @brief helper function to appends a token
  * @return int value, success or failure
- * @param tokens Token
+ * @param token_list Token
  * @param count size_t
  * @param capacity size_t
  * @param type TokenType
  * @param value const char*
  */
-int karshell_add_token(Token **tokens, size_t *count, size_t *capacity, TokenType type, const char *value){
+int karshell_add_token(Token **token_list, size_t *count, size_t *capacity, TokenType type, const char *value){
     if(*count >= *capacity){
         size_t new_capacity = *capacity * KARSHELL_TOKENS_BUFSIZE;
 
-        Token *temp = realloc(*tokens, new_capacity * sizeof(** tokens));
+        Token *temp = realloc(*token_list, new_capacity * sizeof(** token_list));
         if(!temp){
             return -1;
         }
-        *tokens = temp;
+        *token_list = temp;
         *capacity = new_capacity;
     }
 
@@ -146,7 +146,7 @@ int karshell_add_token(Token **tokens, size_t *count, size_t *capacity, TokenTyp
         memcpy(token.value, value, len + 1);
     }
 
-    (*tokens)[(*count)++] = token;
+    (*token_list)[(*count)++] = token;
     return 0;
 }
 /**
@@ -336,7 +336,190 @@ Token *karshell_tokenize_input(char *input){
 
 }
 
+/**
+ * @brief appends an argument into the command
+ * @return integer value, success or failure
+ * @param cmd Command
+ * @param value char
+ */
+static int add_argument(Command *cmd, char *value){
+    char **temp = realloc(cmd->argv, (cmd->argc + 2) * sizeof(*cmd->argv));
 
+    if(!temp){
+        return -1;
+    }
+
+    cmd->argv = temp;
+    cmd->argv[cmd->argc] = value;
+    cmd->argc++;
+
+    cmd->argv[cmd->argc] = NULL;
+    return 0; 
+}
+/**
+ * @brief parsing the command
+ * @return integer value, success or failure
+ * @param token_list Token
+ * @param position size_t
+ * @param cmd Command
+ */
+static int parse_command(Token *token_list, size_t *position, Command *cmd){
+    memset(cmd, 0, sizeof(*cmd));
+
+    while(token_list[*position].type != TOK_PIPE && token_list[*position].type != TOK_EOF){
+        Token current = token_list[*position];
+
+        switch(current.type){
+            case TOK_WORD:
+                if(add_argument(cmd, current.value) == -1){
+                    return -1;
+                }
+
+                (*position)++;
+                break;
+            
+            case TOK_REDIR_IN:
+                (*position)++;
+                if(token_list[*position].type != TOK_WORD){
+                    fprintf(stderr, "karshell: expected input filename\n");
+                    return -1;
+                }
+
+                if(cmd->input_file != NULL){
+                    fprintf(stderr, "karshell: duplicate input redirection\n");
+                    return -1;
+                }
+
+                cmd->input_file = token_list[*position].value;
+                (*position)++;
+
+                break;
+            
+            case TOK_REDIR_OUT:
+                (*position)++;
+                if(token_list[*position].type != TOK_WORD){
+                    fprintf(stderr, "karshell: expected output file name\n");
+                    return -1;
+                }
+
+                if(cmd->output_file != NULL){
+                    fprintf(stderr, "karshell: duplicate output redirection\n");
+                    return -1;
+                }
+
+                cmd->output_file = token_list[*position].value;
+                (*position)++;
+
+                break;
+
+            case TOK_REDIR_APPEND:
+                (*position)++;
+                if(token_list[*position].type != TOK_WORD){
+                    fprintf(stderr, "karshell: expected output filename\n");
+                    return -1;
+                }
+
+                if(cmd->output_file != NULL){
+                    fprintf(stderr, "karshell: duplicate output redirection");
+                    return -1;
+                }
+
+                cmd->output_file = token_list[*position].value;
+                cmd->append_output = true;
+                (*position)++;
+
+                break;
+
+            default:
+                fprintf(stderr, "karshell: unexpected token\n");
+                return -1;
+        }
+    }
+    if(cmd->argc == 0){
+        fprintf(stderr, "karshell: expected command\n");
+        return -1;
+    }
+
+    return 0;
+}
+/**
+ * @brief free command
+ * @return none
+ * @param cmd Command
+ */
+static void free_command(Command *cmd){
+    free(cmd->argv);
+    memset(cmd, 0, sizeof(*cmd));
+}
+/**
+ * @brief free pipeline
+ * @return none
+ * @param pipeline Pipeline
+ */
+static void free_pipeline(Pipeline *pipeline){
+    for(size_t i = 0; i < pipeline->command_count; i++){
+        free_command(&pipeline->commands[i]);
+    }
+
+    free(pipeline->commands);
+
+    memset(pipeline, 0, sizeof(*pipeline));
+}
+/**
+ * @brief parsing
+ * @return integer value, success or failure
+ * @param token_list Token
+ * @param pipeline Pipeline
+ */
+int karhsell_parse(Token *token_list, Pipeline *pipeline){
+    size_t position = 0;
+    
+    memset(pipeline, 0, sizeof(*pipeline));
+
+    // empty input
+    if(token_list[position].type == TOK_EOF){
+        return 0;
+    }
+
+    while(token_list[position].type != TOK_EOF){
+        Command cmd = {0};
+
+        // parse one command
+        if(parse_command(token_list, &position, &cmd) == -1){
+            free_command(&cmd);
+            free_pipeline(pipeline);
+            return -1;
+        }
+
+        // add the parsed command into cmd
+        Command *temp = realloc(pipeline->commands, ((pipeline->command_count + 1) * sizeof(*pipeline->commands)));
+        if(!temp){
+            free_command(&cmd);
+            free_pipeline(pipeline);
+            return -1;
+        }
+        pipeline->commands = temp;
+        pipeline->commands[pipeline->command_count++] = cmd;
+
+        // if we reach EOF, exit
+        if(token_list[position].type == TOK_EOF){
+            break;
+        }
+
+        // otherwise pipe has been encountered
+        if(token_list[position].type == TOK_PIPE){
+            position++;
+
+            // a pipe must be followed by a command
+            if(token_list[position].type == TOK_EOF || token_list[position].type == TOK_PIPE){
+                fprintf(stderr, "karshell: expected command after pipe\n");
+                free_pipeline(pipeline);
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
 
 /**
  * @brief looping function
@@ -345,30 +528,62 @@ Token *karshell_tokenize_input(char *input){
  */
 void karshell_loop(void){
     char *line;
-    // char **args;
     Token *token_list;
     int status = 1;
+    Pipeline pipeline;
 
     do{
         // reading the user input;
         line = karshell_read_input();
+
+        if(!line){
+            break;
+        }
 
         // extracting the command and arguments from the input;
         token_list = karshell_tokenize_input(line);
         for(size_t i = 0; token_list[i].type != TOK_EOF; i++){
             printf("Token type: %d, Value: %s\n", token_list[i].type, token_list[i].value ? token_list[i].value : "(operator)");
         }
+        if(!token_list){
+            free(line);
+            continue;
+        }
 
-        // PARSER TO BE CALLED AND IMPLEMENTED.
+        // parsing the commands
+        if(token_list && karhsell_parse(token_list, &pipeline) == 0){
+            // debug purposes
+            for(size_t i = 0; i < pipeline.command_count; i++){
+                Command *cmd = &pipeline.commands[i];
 
-        // executing the command
-        // if(args != NULL){
-        //     status = karshell_run_command(args);
-        // }
+                printf("Command %zu: %s\n", i, cmd->argv[0]);
+
+                for(size_t j = 0; j < cmd->argc; j++){
+                    printf(" argv[%zu] = %s\n", j, cmd->argv[j]);
+                }
+
+                if(cmd->input_file){
+                    printf(" Input file: %s\n", cmd->input_file);
+                }
+
+                if(cmd->output_file){
+                    printf(" Output file: %s\n", cmd->output_file);
+                }
+            }
+
+            free_pipeline(&pipeline);
+        }
+
+        // free the tokens list
+        if(token_list){
+            for(size_t k = 0; token_list[k].type != TOK_EOF; k++){
+                free(token_list[k].value);
+            }
+            free(token_list);
+        }
 
         // free the buffer
         free(line);
-        // free(args);
     }while(status);
 }
 
