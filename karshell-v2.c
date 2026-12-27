@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/types.h>
+#include <limits.h>
 
 #include <readline/readline.h>
 #include <readline/history.h>
@@ -98,10 +99,19 @@ typedef struct{
  * @return pointer to the first character of the input string
  */
 char *karshell_read_input(void){
-    char *input;
+    char cwd[PATH_MAX];
 
-    // read the input from user
-    input = readline("> ");
+    if(getcwd(cwd, sizeof(cwd)) == NULL){
+        perror("karshell: getcwd");
+        return NULL;
+    }
+
+    // prompt
+    char prompt[PATH_MAX + 4];
+    snprintf(prompt, sizeof(prompt), "%s$> ", cwd);
+
+    // read input from user
+    char *input = readline(prompt);
 
     // add to history if the input is not empty
     if(input && *input){
@@ -521,6 +531,140 @@ int karhsell_parse(Token *token_list, Pipeline *pipeline){
     return 0;
 }
 
+/************************************************************
+ *          COMMAND EXECUTION ARTIFACTS                     * 
+ ***********************************************************/
+
+/*
+Function declarations for builtin shell commands
+*/
+int karshell_cd(char **args);
+int karshell_help(char **args);
+int karshell_exit(char **args);
+
+/*
+List of builtin commands, followed by their respective functions
+*/
+char *builtin_str[] = {
+    "cd",
+    "help",
+    "exit"
+};
+
+int (*builtin_func[])(char **) = {
+    &karshell_cd,
+    &karshell_help,
+    &karshell_exit
+};
+
+int num_builtins(){
+    return sizeof(builtin_str) / sizeof(char *);
+}
+
+/*
+Builtin function implementations
+*/
+
+/**
+ * @brief Builtin command: change directory
+ * @param args List of args. args[0] is "cd". args[1] is the directory.
+ * @return always returns 1, to continue executing.
+ */
+int karshell_cd(char **args){
+    // printf("%s\n", *args);
+    if (args[1] == NULL)
+    {
+        fprintf(stderr, "karshell: expected argument to \"cd\"\n");
+    }
+    else
+    {
+        if (chdir(args[1]) != 0)
+        {
+            perror("karshell");
+        }
+    }
+    return 1;
+}
+
+/**
+ * @brief Builtin command: print help.
+ * @param args List of args.
+ * @return always returns 1, to continue executing
+ */
+int karshell_help(char **args){
+    int i;
+    printf("Kar99's Shell\n");
+    printf("Type program names and arguments, and hit enter.\n");
+    printf("The following are builtin:\n");
+
+    for(i = 0; i < num_builtins(); i++){
+        printf(" %s\n", builtin_str[i]);
+    }
+
+    printf("Use the man command for information on other programs\n");
+    return 1;
+}
+
+/**
+ * @brief Builtin command: exit.
+ * @param args List of args.
+ * @return Always return 0, to terminate execution.
+ */
+int karshell_exit(char **args){
+    return 0;
+}
+
+/**
+ * @brief Launch a program and wait for it to terminate. This function runs when the commands are not builtin, and uses the terminal of the system itself
+ * @param
+ * @return
+ */
+int karshell_launch(Command *cmd){
+    pid_t pid;
+    int status;
+    char **args = cmd->argv;
+
+    pid = fork();
+    if(pid == 0){
+        // child process
+        if(execvp(args[0], args) == -1){
+            perror("karshell");
+        }
+        exit(EXIT_FAILURE);
+    }
+    else if(pid < 0){
+        // error forking
+        perror("karhsell");
+    }
+    else{
+        do{
+            waitpid(pid, &status, WUNTRACED);
+        }while(!WIFEXITED(status) && !WIFSIGNALED(status));
+    }
+    return 1;
+}
+
+/**
+ * @brief command execution
+ * @param cmd Command
+ * @return integer type, success or failure
+ */
+int karshell_execute(Command *cmd){
+    int i;
+    char **args = cmd->argv;
+
+    if(args[0] == NULL){
+        return 1;
+    }
+
+    for(i = 0; i < num_builtins(); i++){
+        if(strcmp(args[0], builtin_str[i]) == 0){
+            return (*builtin_func[i])(args);
+        }
+    }
+    return karshell_launch(cmd);
+}
+
 /**
  * @brief looping function
  * @param none
@@ -542,9 +686,9 @@ void karshell_loop(void){
 
         // extracting the command and arguments from the input;
         token_list = karshell_tokenize_input(line);
-        for(size_t i = 0; token_list[i].type != TOK_EOF; i++){
-            printf("Token type: %d, Value: %s\n", token_list[i].type, token_list[i].value ? token_list[i].value : "(operator)");
-        }
+        // for(size_t i = 0; token_list[i].type != TOK_EOF; i++){
+        //     printf("Token type: %d, Value: %s\n", token_list[i].type, token_list[i].value ? token_list[i].value : "(operator)");
+        // }
         if(!token_list){
             free(line);
             continue;
@@ -553,21 +697,27 @@ void karshell_loop(void){
         // parsing the commands
         if(token_list && karhsell_parse(token_list, &pipeline) == 0){
             // debug purposes
+            // for(size_t i = 0; i < pipeline.command_count; i++){
+            //     Command *cmd = &pipeline.commands[i];
+
+            //     printf("Command %zu: %s\n", i, cmd->argv[0]);
+
+            //     for(size_t j = 0; j < cmd->argc; j++){
+            //         printf(" argv[%zu] = %s\n", j, cmd->argv[j]);
+            //     }
+
+            //     if(cmd->input_file){
+            //         printf(" Input file: %s\n", cmd->input_file);
+            //     }
+
+            //     if(cmd->output_file){
+            //         printf(" Output file: %s\n", cmd->output_file);
+            //     }
+            // }
             for(size_t i = 0; i < pipeline.command_count; i++){
                 Command *cmd = &pipeline.commands[i];
-
-                printf("Command %zu: %s\n", i, cmd->argv[0]);
-
-                for(size_t j = 0; j < cmd->argc; j++){
-                    printf(" argv[%zu] = %s\n", j, cmd->argv[j]);
-                }
-
-                if(cmd->input_file){
-                    printf(" Input file: %s\n", cmd->input_file);
-                }
-
-                if(cmd->output_file){
-                    printf(" Output file: %s\n", cmd->output_file);
+                if(cmd->argc != 0){
+                    status = karshell_execute(cmd);
                 }
             }
 
